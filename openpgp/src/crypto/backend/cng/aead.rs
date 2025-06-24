@@ -2,8 +2,8 @@
 use std::cmp::{self, Ordering};
 
 use crate::{Error, Result};
-use crate::crypto::aead::{Aead, CipherOp};
-use crate::crypto::mem::secure_cmp;
+use crate::crypto::aead::{Context, CipherOp};
+use crate::crypto::mem::{Protected, secure_cmp};
 use crate::seal;
 use crate::types::{AEADAlgorithm, SymmetricAlgorithm};
 
@@ -38,17 +38,60 @@ impl<T, N: ArrayLength<T>> GenericArrayExt<T, N> for GenericArray<T, N> {
     const LEN: usize = N::USIZE;
 }
 
-impl AEADAlgorithm {
-    pub(crate) fn context(
-        &self,
+
+impl crate::crypto::backend::interface::Aead for super::Backend {
+    fn supports_algo(algo: AEADAlgorithm) -> bool {
+        use self::AEADAlgorithm::*;
+        match algo {
+            EAX => true,
+            OCB => true,
+            GCM => true,
+            Private(_) | Unknown(_)
+                => false,
+        }
+    }
+
+    fn supports_algo_with_symmetric(algo: AEADAlgorithm,
+                                    symm: SymmetricAlgorithm)
+                                    -> bool
+    {
+        match algo {
+            AEADAlgorithm::EAX => match symm {
+                SymmetricAlgorithm::AES128 |
+                SymmetricAlgorithm::AES192 |
+                SymmetricAlgorithm::AES256 => true,
+                _ => false,
+            },
+
+            AEADAlgorithm::OCB => match symm {
+                SymmetricAlgorithm::AES128 |
+                SymmetricAlgorithm::AES192 |
+                SymmetricAlgorithm::AES256 => true,
+                _ => false,
+            },
+
+            AEADAlgorithm::GCM => match symm {
+                SymmetricAlgorithm::AES128 |
+                SymmetricAlgorithm::AES192 |
+                SymmetricAlgorithm::AES256 => true,
+                _ => false,
+            },
+
+            AEADAlgorithm::Private(_) |
+            AEADAlgorithm::Unknown(_) => false,
+        }
+    }
+
+    fn context(
+        algo: AEADAlgorithm,
         sym_algo: SymmetricAlgorithm,
-        key: &[u8],
+        key: &Protected,
         aad: &[u8],
         nonce: &[u8],
         op: CipherOp,
-    ) -> Result<Box<dyn Aead>> {
+    ) -> Result<Box<dyn Context>> {
         #[allow(deprecated)]
-        match self {
+        match algo {
             AEADAlgorithm::EAX => match sym_algo {
                 SymmetricAlgorithm::AES128 => match op {
                     CipherOp::Encrypt => {
@@ -180,7 +223,7 @@ impl AEADAlgorithm {
             },
 
             AEADAlgorithm::Private(_) | AEADAlgorithm::Unknown(_) =>
-                Err(Error::UnsupportedAEADAlgorithm(*self).into()),
+                Err(Error::UnsupportedAEADAlgorithm(algo).into()),
         }
     }
 }
@@ -190,7 +233,7 @@ type TagLen = U16;
 macro_rules! impl_aead {
     ($($type: ty),*) => {
         $(
-        impl Aead for Eax<$type, Encrypt, TagLen> {
+        impl Context for Eax<$type, Encrypt, TagLen> {
             fn digest_size(&self) -> usize {
                 TagLen::USIZE
             }
@@ -211,7 +254,7 @@ macro_rules! impl_aead {
         impl seal::Sealed for Eax<$type, Encrypt> {}
         )*
         $(
-        impl Aead for Eax<$type, Decrypt> {
+        impl Context for Eax<$type, Decrypt> {
             fn digest_size(&self) -> usize {
                 TagLen::USIZE
             }
@@ -252,7 +295,7 @@ struct Ocb<Cipher: BlockCipher + BlockSizeUser<BlockSize = U16> + BlockDecrypt +
     aad: Vec<u8>,
 }
 
-impl<Cipher> Aead for Ocb<Cipher>
+impl<Cipher> Context for Ocb<Cipher>
 where
     Cipher: BlockCipher + BlockSizeUser<BlockSize = U16> + BlockDecrypt + BlockEncrypt,
 {
@@ -304,7 +347,7 @@ struct Gcm<Cipher: BlockCipher + BlockSizeUser<BlockSize = U16> + BlockEncrypt> 
     aad: Vec<u8>,
 }
 
-impl<Cipher> Aead for Gcm<Cipher>
+impl<Cipher> Context for Gcm<Cipher>
 where
     Cipher: BlockCipher + BlockSizeUser<BlockSize = U16> + BlockEncrypt,
 {
